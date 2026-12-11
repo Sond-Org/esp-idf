@@ -12,6 +12,8 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "freertos/portable.h"
+#include "esp_heap_caps.h"
+#include "esp_memory_utils.h"
 #include "esp_rom_caps.h"
 
 /* Notes on our newlib lock implementation:
@@ -24,7 +26,7 @@
  *   protected by lock_init_spinlock.
  * - Race conditions around lazy initialisation (via lock_acquire) are
  *   protected against.
- * - Anyone calling lock_close is reponsible for ensuring noone else
+ * - Anyone calling lock_close is responsible for ensuring no one else
  *   is holding the lock at this time.
  * - Race conditions between lock_close & lock_init (for the same lock)
  *   are the responsibility of the caller.
@@ -61,6 +63,21 @@ static void IRAM_ATTR lock_init_generic(_lock_t *lock, uint8_t mutex_type)
            spaghetti-like.
         */
         SemaphoreHandle_t new_sem = xQueueCreateMutex(mutex_type);
+#if CONFIG_SPIRAM
+        if (!new_sem && mutex_type == queueQUEUE_TYPE_RECURSIVE_MUTEX) {
+            /* Sond: internal RAM is exhausted. fopen() creates a recursive lock for every
+               FILE, so without this it aborts under internal-RAM pressure. Recursive locks
+               are never taken from ISR context (lock_acquire_generic aborts on that), so
+               their storage can live in external RAM. _lock_close frees it. */
+            StaticQueue_t *storage = heap_caps_malloc(sizeof(StaticQueue_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (storage) {
+                new_sem = xQueueCreateMutexStatic(mutex_type, storage);
+                if (!new_sem) {
+                    heap_caps_free(storage);
+                }
+            }
+        }
+#endif
         if (!new_sem) {
             abort(); /* No more semaphores available or OOM */
         }
@@ -100,6 +117,13 @@ void IRAM_ATTR _lock_close(_lock_t *lock)
         configASSERT(xSemaphoreGetMutexHolder(h) == NULL); /* mutex should not be held */
 #endif
         vSemaphoreDelete(h);
+#if CONFIG_SPIRAM
+        /* FreeRTOS allocates dynamic objects from internal RAM only, so a lock in external
+           RAM is a static one from the fallback in lock_init_generic: free its storage. */
+        if (esp_ptr_external_ram(h)) {
+            heap_caps_free(h);
+        }
+#endif
         *lock = 0;
     }
     portEXIT_CRITICAL(&lock_init_spinlock);
