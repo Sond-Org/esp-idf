@@ -26,7 +26,7 @@
  *   protected by lock_init_spinlock.
  * - Race conditions around lazy initialisation (via lock_acquire) are
  *   protected against.
- * - Anyone calling lock_close is reponsible for ensuring noone else
+ * - Anyone calling lock_close is responsible for ensuring no one else
  *   is holding the lock at this time.
  * - Race conditions between lock_close & lock_init (for the same lock)
  *   are the responsibility of the caller.
